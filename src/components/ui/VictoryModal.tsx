@@ -99,7 +99,14 @@ export function VictoryModal({
           </div>
         )}
 
-        <div className="stats-table-wrap">
+        {/* oxlint-disable jsx-a11y/no-noninteractive-tabindex */}
+        <div
+          className="stats-table-wrap"
+          role="region"
+          aria-label="Combat telemetry table"
+          tabIndex={0}
+        >
+          {/* oxlint-enable jsx-a11y/no-noninteractive-tabindex */}
           <table className="stats-table">
             <thead>
               <tr>

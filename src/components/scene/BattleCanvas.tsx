@@ -106,7 +106,7 @@ export function BattleCanvas({
   const arena = engine.world.arena;
 
   return (
-    <div className="canvas-shell" aria-label="3D Battle Arena">
+    <div className="canvas-shell" role="region" aria-label="3D Battle Arena">
       <Canvas
         shadows
         dpr={[1, 2]}
