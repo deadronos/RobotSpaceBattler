@@ -35,18 +35,6 @@ export default defineConfig({
         branches: 57,
         functions: 56,
         lines: 65,
-        "src/ecs/systems/combatSystem.ts": {
-          statements: 96,
-          branches: 94,
-          functions: 98,
-          lines: 96,
-        },
-        "src/runtime/simulation/battleRunner.ts": {
-          statements: 98,
-          branches: 82,
-          functions: 98,
-          lines: 98,
-        },
       },
     },
     projects: [

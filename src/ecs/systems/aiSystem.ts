@@ -1,202 +1,211 @@
-import { lengthVec3, Vec3 } from "../../lib/math/vec3";
-import { perfMarkEnd, perfMarkStart } from "../../lib/perf";
-import {
-  nextBehaviorState,
-  RobotBehaviorMode,
-} from "../../simulation/ai/behaviorState";
-import { computeTeamAnchors } from "../../simulation/ai/captainCoordinator";
-import { updateTargeting } from "../../simulation/ai/decision";
-import {
-  planRobotMovement,
-  resolveSpawnCenter,
-} from "../../simulation/ai/pathing";
-import type {
-  MovementContext,
-  MovementPlan,
-} from "../../simulation/ai/pathing/types";
-import { SENSOR_RANGE } from "../../simulation/ai/sensors";
-import { SpatialGrid } from "../../simulation/ai/spatialGrid";
-import { BattleWorld, RobotEntity } from "../world";
-import { buildNeighbors } from "./aiNeighbors";
+import { hasLineOfSight } from "../../simulation/collision";
+import { ROLE_SPECS } from "../../simulation/roles";
+import type { RobotEntity } from "../../simulation/types";
+import type { BattleWorldState } from "../world";
 
-// Per-tick scratch state, reused so the steady-state AI tick does not allocate
-// for targeting or neighbour queries. The simulation is single threaded and
-// updateAISystem is not re-entrant.
-const grid = new SpatialGrid(SENSOR_RANGE / 2);
-const enemiesScratch: RobotEntity[] = [];
-const neighborsScratch: Vec3[] = [];
-// Reused movement context. `teams` (the match's seeded team configs) is
-// refreshed on every tick so the planner retreats towards the centre the team
-// actually spawned around (#215).
-let movementContextScratch: MovementContext | null = null;
-const behaviorSnapshotScratch = {
-  health: 0,
-  maxHealth: 0,
-  mode: RobotBehaviorMode.Seek,
-  role: "assault" as RobotEntity["role"],
-};
-const behaviorContextScratch: {
-  targetDistance: number | null;
-  anchorDistance: number | null;
-  rng: () => number;
-} = { targetDistance: null, anchorDistance: null, rng: Math.random };
-// Reusable plan whose velocity vector is the robot's own, so movement planning
-// writes the final velocity in place instead of allocating a plan per robot.
-const movementPlanScratch: MovementPlan = {
-  velocity: { x: 0, y: 0, z: 0 },
-  orientation: 0,
-};
+function findBestEnemy(
+  world: BattleWorldState,
+  self: RobotEntity,
+  allRobots: readonly RobotEntity[],
+): { target: RobotEntity; hasLos: boolean; dist: number } | null {
+  let best: RobotEntity | null = null;
+  let bestScore = Infinity;
+  let bestLos = false;
+  let bestDist = Infinity;
 
-/**
- * Updates the AI for all robots in the battle world.
- * Manages sensor updates, target selection, behavior state transitions, and movement planning.
- *
- * Enemy and neighbour lookups go through a uniform grid rebuilt once per tick,
- * so per-robot cost depends on local density rather than on the roster size.
- *
- * @param battleWorld - The current state of the battle world.
- * @param rng - A random number generator function.
- */
-export function updateAISystem(
-  battleWorld: BattleWorld,
-  rng: () => number,
-): void {
-  perfMarkStart("updateAISystem");
-
-  const robots = battleWorld.robots.entities;
-  if (robots.length === 0) {
-    perfMarkEnd("updateAISystem");
-    return;
+  for (const other of allRobots) {
+    if (!other.alive || other.team === self.team) continue;
+    const dx = other.x - self.x;
+    const dz = other.z - self.z;
+    const dist = Math.hypot(dx, dz);
+    const los = hasLineOfSight(
+      self.x,
+      self.z,
+      other.x,
+      other.z,
+      world.colliders,
+    );
+    // Strongly prefer visible targets and slightly prefer wounded enemies
+    const hpPenalty = (other.hp / other.maxHp) * 4;
+    const losPenalty = los ? 0 : 18;
+    const score = dist + hpPenalty + losPenalty;
+    if (score < bestScore) {
+      bestScore = score;
+      best = other;
+      bestLos = los;
+      bestDist = dist;
+    }
   }
 
-  const anchors = computeTeamAnchors(robots, battleWorld.teams);
+  return best ? { target: best, hasLos: bestLos, dist: bestDist } : null;
+}
 
-  const movementContext = (movementContextScratch ??= {
-    teams: battleWorld.teams,
-    formationAnchor: undefined,
-    strafeSign: 1,
-    neighbors: undefined,
-    obstacles: undefined,
-  });
-  movementContext.teams = battleWorld.teams;
+function findWoundedAlly(
+  world: BattleWorldState,
+  self: RobotEntity,
+  allRobots: readonly RobotEntity[],
+): RobotEntity | null {
+  let best: RobotEntity | null = null;
+  let lowestRatio = 0.94;
+  for (const other of allRobots) {
+    if (!other.alive || other.team !== self.team || other.id === self.id)
+      continue;
+    const ratio = other.hp / other.maxHp;
+    if (ratio < lowestRatio) {
+      const los = hasLineOfSight(
+        self.x,
+        self.z,
+        other.x,
+        other.z,
+        world.colliders,
+      );
+      const effectiveRatio = los ? ratio : ratio + 0.15;
+      if (effectiveRatio < lowestRatio) {
+        lowestRatio = effectiveRatio;
+        best = other;
+      }
+    }
+  }
+  return best;
+}
 
-  // One O(n) rebuild per tick; every per-robot query below is local to the
-  // robot's neighbourhood instead of scanning the full roster.
-  grid.rebuild(robots);
+/** Computes a steering vector that avoids nearby obstacles & active hazards. */
+function computeSteer(
+  world: BattleWorldState,
+  self: RobotEntity,
+  desX: number,
+  desZ: number,
+): { vx: number; vz: number } {
+  const spec = ROLE_SPECS[self.role];
+  let sx = desX;
+  let sz = desZ;
 
-  for (let index = 0; index < robots.length; index += 1) {
-    const robot = robots[index];
-    const allies = grid.teamMembers(robot.team);
-    // Sensors reject anything beyond SENSOR_RANGE, so querying exactly that
-    // radius yields the same candidates (in the same order) as a full scan.
-    const enemyCount = grid.queryInto(
-      robot.position.x,
-      robot.position.z,
-      SENSOR_RANGE,
-      robot.team,
-      false,
-      robot,
-      enemiesScratch,
-    );
+  // Evade telegraphing or active hazards
+  for (const hz of world.hazards) {
+    if (hz.phase === "idle") continue;
+    const dx = self.x - hz.config.x;
+    const dz = self.z - hz.config.z;
+    const dist = Math.hypot(dx, dz);
+    const dangerR = hz.config.radius + 2.4;
+    if (dist < dangerR && dist > 1e-4) {
+      const urgency = ((dangerR - dist) / dangerR) * 2.8;
+      sx += (dx / dist) * urgency;
+      sz += (dz / dist) * urgency;
+    }
+  }
 
-    const { target } = updateTargeting(
-      robot,
-      robots,
-      enemiesScratch,
-      battleWorld,
-      rng,
-      allies,
-      enemyCount,
-    );
+  // Soft wall/prop feeler deflection so robots navigate smoothly around cover
+  const feelDist = self.radius + 2.6;
+  for (const box of world.colliders) {
+    const cx = Math.max(box.x - box.halfW, Math.min(self.x, box.x + box.halfW));
+    const cz = Math.max(box.z - box.halfD, Math.min(self.z, box.z + box.halfD));
+    const dx = self.x - cx;
+    const dz = self.z - cz;
+    const dist = Math.hypot(dx, dz);
+    if (dist < feelDist && dist > 1e-4) {
+      const push = (feelDist - dist) / feelDist;
+      const nx = dx / dist;
+      const nz = dz / dist;
+      // Tangential slide + outward nudge
+      sx += (nx + -nz * self.strafeDir * 0.85) * push * 1.9;
+      sz += (nz + nx * self.strafeDir * 0.85) * push * 1.9;
+    }
+  }
 
-    const assignment = anchors[robot.id];
-    const anchorCandidate = target
-      ? (assignment?.anchorPosition ?? null)
-      : (robot.ai.searchPosition ?? assignment?.anchorPosition ?? null);
-    robot.ai.anchorPosition = anchorCandidate;
-    robot.ai.directive =
-      assignment?.directive ?? robot.ai.directive ?? "balanced";
-    robot.ai.strafeSign = assignment?.strafeSign ?? robot.ai.strafeSign ?? 1;
-    if (anchorCandidate) {
-      const dx = robot.position.x - anchorCandidate.x;
-      const dy = robot.position.y - anchorCandidate.y;
-      const dz = robot.position.z - anchorCandidate.z;
-      robot.ai.anchorDistance = Math.sqrt(dx * dx + dy * dy + dz * dz);
-    } else {
-      robot.ai.anchorDistance = robot.ai.anchorDistance ?? null;
+  const len = Math.hypot(sx, sz);
+  if (len < 1e-4) return { vx: 0, vz: 0 };
+  const scale = Math.min(1, len) * spec.speed;
+  return { vx: (sx / len) * scale, vz: (sz / len) * scale };
+}
+
+export function stepAi(world: BattleWorldState, dtMs: number): void {
+  const allRobots: RobotEntity[] = [];
+  for (const e of world.ecs.with("robot")) {
+    allRobots.push(e.robot);
+  }
+
+  // Alternate iteration order each tick to eliminate team-order bias
+  const ordered = world.tick % 2 === 0 ? allRobots : [...allRobots].reverse();
+
+  for (const self of ordered) {
+    if (!self.alive) {
+      self.vx = 0;
+      self.vz = 0;
+      continue;
     }
 
-    behaviorSnapshotScratch.health = robot.health;
-    behaviorSnapshotScratch.maxHealth = robot.maxHealth;
-    behaviorSnapshotScratch.mode =
-      robot.ai.mode === "retreat"
-        ? RobotBehaviorMode.Retreat
-        : robot.ai.mode === "engage"
-          ? RobotBehaviorMode.Engage
-          : RobotBehaviorMode.Seek;
-    behaviorSnapshotScratch.role = robot.role;
-    behaviorContextScratch.targetDistance = robot.ai.targetDistance ?? null;
-    behaviorContextScratch.anchorDistance = robot.ai.anchorDistance ?? null;
-    behaviorContextScratch.rng = rng;
-    const behavior = nextBehaviorState(
-      behaviorSnapshotScratch,
-      behaviorContextScratch,
-    );
-
-    robot.ai.mode = behavior;
-
-    const neighborPositions = buildNeighbors(robot, grid, neighborsScratch);
-    const neighborsContext = movementContext;
-    neighborsContext.formationAnchor = anchorCandidate ?? undefined;
-    neighborsContext.strafeSign = robot.ai.strafeSign ?? 1;
-    neighborsContext.neighbors =
-      neighborPositions.length > 0 ? neighborPositions : undefined;
-    neighborsContext.obstacles = battleWorld.obstacles.entities;
-
-    // calculate nav target
-    let navTarget = target ? target.position : undefined;
-    if (behavior === RobotBehaviorMode.Retreat) {
-      navTarget = resolveSpawnCenter(robot, neighborsContext);
-    } else if (robot.ai.searchPosition) {
-      navTarget = robot.ai.searchPosition;
-    } else if (anchorCandidate) {
-      navTarget = anchorCandidate;
-    } else if (!target) {
-      navTarget = resolveSpawnCenter(robot, neighborsContext);
+    const spec = ROLE_SPECS[self.role];
+    self.strafeTimerMs -= dtMs;
+    if (self.strafeTimerMs <= 0) {
+      self.strafeDir = world.rng.sign();
+      self.strafeTimerMs = world.rng.range(1100, 2600);
     }
 
-    if (navTarget) {
-      const requested = robot.pathComponent.requestedTarget;
-      // Point3D is read-only (the path system treats it as a value), so only
-      // replace it when the destination actually changed.
-      if (
-        !requested ||
-        requested.x !== navTarget.x ||
-        requested.y !== navTarget.y ||
-        requested.z !== navTarget.z
-      ) {
-        robot.pathComponent.requestedTarget = {
-          x: navTarget.x,
-          y: navTarget.y,
-          z: navTarget.z,
-        };
+    const enemyHit = findBestEnemy(world, self, allRobots);
+    const allyToHeal =
+      self.role === "medic" ? findWoundedAlly(world, self, allRobots) : null;
+
+    let moveToX = 0;
+    let moveToZ = 0;
+    let aimTarget: RobotEntity | null = null;
+
+    if (allyToHeal) {
+      self.targetId = allyToHeal.id;
+      aimTarget = allyToHeal;
+      const dx = allyToHeal.x - self.x;
+      const dz = allyToHeal.z - self.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > spec.preferredRange * 0.9 && dist > 1e-4) {
+        moveToX = dx / dist;
+        moveToZ = dz / dist;
+      } else if (dist < 4.5 && dist > 1e-4) {
+        moveToX = (-dx / dist) * 0.6;
+        moveToZ = (-dz / dist) * 0.6;
+      }
+    } else if (enemyHit) {
+      const { target, hasLos, dist } = enemyHit;
+      self.targetId = target.id;
+      aimTarget = target;
+      const dx = target.x - self.x;
+      const dz = target.z - self.z;
+      const inv = dist > 1e-4 ? 1 / dist : 0;
+      const dirX = dx * inv;
+      const dirZ = dz * inv;
+      const perpX = -dirZ * self.strafeDir;
+      const perpZ = dirX * self.strafeDir;
+
+      if (!hasLos || dist > spec.preferredRange * 1.15) {
+        // Advance and flank around cover
+        moveToX = dirX * 0.85 + perpX * 0.55;
+        moveToZ = dirZ * 0.85 + perpZ * 0.55;
+      } else if (dist < spec.preferredRange * 0.62 && self.role !== "tank") {
+        // Kite backward while strafing
+        moveToX = -dirX * 0.75 + perpX * 0.6;
+        moveToZ = -dirZ * 0.75 + perpZ * 0.6;
+      } else {
+        // Hold optimal range with lateral strafing
+        moveToX = perpX * 0.65;
+        moveToZ = perpZ * 0.65;
       }
     } else {
-      robot.pathComponent.requestedTarget = null;
+      self.targetId = null;
     }
 
-    movementPlanScratch.velocity = robot.velocity;
-    planRobotMovement(
-      robot,
-      behavior,
-      target,
-      neighborsContext,
-      movementPlanScratch,
-    );
+    const { vx, vz } = computeSteer(world, self, moveToX, moveToZ);
+    // Smooth acceleration for weighty mechanical movement
+    const blend = Math.min(1, (dtMs / 1000) * 8);
+    self.vx += (vx - self.vx) * blend;
+    self.vz += (vz - self.vz) * blend;
 
-    robot.orientation = movementPlanScratch.orientation;
-    robot.speed = lengthVec3(robot.velocity);
+    if (aimTarget) {
+      const targetAngle = Math.atan2(
+        aimTarget.x - self.x,
+        aimTarget.z - self.z,
+      );
+      let diff = targetAngle - self.facing;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      self.facing += diff * Math.min(1, (dtMs / 1000) * 11);
+    }
   }
-
-  perfMarkEnd("updateAISystem");
 }
