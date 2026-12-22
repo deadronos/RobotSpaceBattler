@@ -71,6 +71,10 @@ export function App() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setShowStats(false);
+        return;
+      }
       if (
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLButtonElement
@@ -81,8 +85,6 @@ export function App() {
         handleTogglePause();
       } else if (e.key === "r" || e.key === "R") {
         handleReset();
-      } else if (e.key === "Escape") {
-        setShowStats(false);
       } else if (e.key >= "1" && e.key <= "4") {
         const arena = ARENAS[Number(e.key) - 1];
         if (arena) handleSelectArena(arena.id);
