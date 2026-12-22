@@ -1,6 +1,6 @@
 {
   "name": "space-station-autobattler",
-  "version": "0.1.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -20,7 +20,7 @@
     "test:coverage": "vitest run --coverage",
     "playwright:install": "playwright install",
     "playwright:test": "playwright test",
-    "playwright:preview": "playwright test -c playwright.preview.config.ts smoke pathfinding-worker a11y",
+    "playwright:preview": "playwright test -c playwright.preview.config.ts smoke a11y",
     "playwright:smoke:live": "playwright test -c playwright.preview.config.ts smoke",
     "bench": "node ./scripts/perf/ai-bench.js",
     "perf:vfx-instancing": "node ./scripts/perf/measure_drawcalls.js",

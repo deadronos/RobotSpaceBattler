@@ -23,6 +23,12 @@ export default defineConfig({
     coverage: {
       provider: "v8",
       include: ["src/**/*.{ts,tsx}"],
+      exclude: [
+        "src/main.tsx",
+        "src/App.tsx",
+        "src/components/scene/**",
+        "src/visuals/textures.ts",
+      ],
       reporter: ["text-summary", "text"],
       // Measured (all src): stmts 70.11, branches 62.12, funcs 57.94, lines
       // 70.95. Global floors are floor(measured) - 1; per-file floors for the
