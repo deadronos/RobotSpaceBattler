@@ -1,5 +1,5 @@
 import { defineConfig } from "vite";
-import react from "@vitejs/plugin-react-swc";
+import react from "@vitejs/plugin-react";
 import path from "node:path";
 
 // plugins we'll add
@@ -15,7 +15,7 @@ export default defineConfig({
   base: "/RobotSpaceBattler/",
   oxc: false,
   plugins: [
-    react({ tsDecorators: true }),
+    react(),
     svgr(),
     glsl(),
     checker({ typescript: true }),
@@ -37,17 +37,17 @@ export default defineConfig({
     port: 5173,
   },
   build: {
-    // three.js alone is ~770 kB minified in one chunk, which trips Vite's
+    // three.js alone is ~826 kB minified in one chunk, which trips Vite's
     // generic 500 kB hint. Raw size is the wrong signal here: the gzip budget in
     // scripts/bundle-budget.json is the gate (`npm run check:bundle`).
-    chunkSizeWarningLimit: 800,
-    rollupOptions: {
+    chunkSizeWarningLimit: 850,
+    rolldownOptions: {
       output: {
         // Split `node_modules` by runtime layer so no single chunk dominates and
         // a change to one layer does not invalidate the others (#159). Order
         // matters: the first matching group wins. Debug tooling and `r3f-perf`
         // are left out so they stay in their own lazy chunks at startup.
-        advancedChunks: {
+        codeSplitting: {
           groups: [
             {
               name: "react",
