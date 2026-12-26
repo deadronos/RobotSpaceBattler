@@ -12,10 +12,10 @@
 
 ## Build
 
-- Vite with SWC React, glsl, svgr, auto-import and type-checker plugins. `npm run build` writes `dist/` and a
+- Vite with React, glsl, svgr, auto-import and type-checker plugins. `npm run build` writes `dist/` and a
   bundle treemap at `dist/stats.html`.
 - `vite.config.ts` splits `node_modules` into `react`, `three`, `r3f` and `vendor` chunks with
-  rolldown's `advancedChunks`, so no single chunk dominates (#159). Debug tooling
+  Rolldown's `codeSplitting`, so no single chunk dominates (#159). Debug tooling
   (`ObstacleEditor`, `ObstacleSpawner`, `PerfToggles`) and the `r3f-perf` overlay are lazy
   imports and stay out of the initial load. `r3f-perf`/`stats-gl` are excluded from the
   startup groups on purpose: adding them to `vendor` pulls ~25 kB gzip into first paint.
