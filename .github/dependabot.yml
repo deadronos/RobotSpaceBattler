@@ -17,6 +17,6 @@ updates:
       npm-minor-patch:
         update-types: ["minor", "patch"]
     ignore:
-      # Held: postprocessing 6.39.5 peers three <0.187 (see #152 PR notes).
+      # Held: postprocessing 6.39.6 peers three <0.188 (see #152 PR notes).
       - dependency-name: three
-        versions: [">=0.187.0"]
+        versions: [">=0.188.0"]
